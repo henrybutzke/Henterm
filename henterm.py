@@ -2,15 +2,30 @@ import time
 import os
 import shutil
 import threading
+import sys
+from keyboard_helper import console_mode, read_keys
+import signal
+from datetime import datetime
 
 RESET = "\033[0m"
 
+
 TL_CORNER  = "┏"
+L_CONNECT  = "┣" # |-
+R_CONNECT  = "┫" # -|
 TR_CORNER  = "┓"
 BL_CORNER  = "┗"
 BR_CORNER  = "┛"
 HORIZONTAL = "━"
 VERTICAL   = "┃"
+
+ALT_SCREEN_ON  = "\033[?1049h"
+ALT_SCREEN_OFF = "\033[?1049l"
+HIDE_CURSOR    = "\033[?25l"
+SHOW_CURSOR    = "\033[?25h"
+CURSOR_HOME    = "\033[H"
+CLEAR_LINE_END = "\033[K"
+CLEAR_TO_END   = "\033[J"
 
 # ANSI Styles
 BOLD = "\033[1m"
@@ -57,7 +72,7 @@ def clear_console():
     os.system(command)
 
 
-def centered(text, fill=" ", pad=1, width=None):
+def centered(text: str = " ", fill=" ", pad=1, width=None):
     cols = width or shutil.get_terminal_size(fallback=(80, 24)).columns
     fill_char = fill[0] if fill else " "
     spacer = " " * pad
@@ -65,6 +80,11 @@ def centered(text, fill=" ", pad=1, width=None):
     for line in text.splitlines() or [""]:
         inner = f"{spacer}{line}{spacer}" if line and fill_char != " " else line
         return inner.center(cols, fill_char)
+
+def indented(text: str = " ", width=None, indent: int = 1, char: chr = VERTICAL, inner_pad=1):
+    cols = width or shutil.get_terminal_size(fallback=(80, 24)).columns
+    pad = max(0, cols - len(text) - 2 - 2 * indent)
+    return f"{char * indent}{' ' * inner_pad}{text}{' ' * pad}{' ' * inner_pad}{char * indent}"
 
 
 class progressBar:
@@ -108,24 +128,31 @@ class progressBar:
         bar_colour = GREEN if self.percentage >= 100 else YELLOW if self.percentage >= 50 else RED
         filled_part = f"{bar_colour}{'x' * amount_filled}{RESET}"
         empty_part = f"{DIM}{'.' * (percentage_write_space - amount_filled)}{RESET}"
-        line1 = f"{self.name} {DIM}~ ETA {YELLOW}{self.eta}{RESET}{" " * (line_width - len(f"{self.name} ~ ETA {self.eta}"))}"
+        line1 = f"{self.name} {DIM}~ ETA {YELLOW}{self.eta}{RESET}{' ' * (line_width - len(f'{self.name} ~ ETA {self.eta}'))}"
         line2 = f"{DIM}⤷{RESET} {BOLD}{bar_colour}{self.percentage:.2f}%{RESET} [{filled_part}{empty_part}]"
         return [line1, line2]
 
 class Terminal:
     def __init__(self, name: str = "Terminal", fps: int = 24):
+        if os.name == "nt":
+            os.system("")
         self.logs = []
         self.progress_bars = []
         self.name = name
         self._interval = 1.0 / fps
         self._stop_event = threading.Event()
+        sys.stdout.write(ALT_SCREEN_ON + HIDE_CURSOR)
+        sys.stdout.flush()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+        self.key_binds = [{"key": "q", "function": self.terminate}]
 
     def _run(self):
         next_tick = time.perf_counter()
         while not self._stop_event.is_set():
             self.update()
+            self._check_keybinds()
+
             
             next_tick += self._interval
             sleep_time = next_tick - time.perf_counter()
@@ -133,67 +160,75 @@ class Terminal:
             if sleep_time > 0:
                 self._stop_event.wait(sleep_time)
 
+    def _check_keybinds(self):
+        with console_mode():
+            pressed = read_keys()
+            for key in self.key_binds:
+                if key["key"] in pressed:
+                    key["function"]()
+
+
     def update(self):
-        clear_console()
         size = shutil.get_terminal_size(fallback=(80, 24))
         cols = size.columns
         lines = size.lines
-        print(f"{TL_CORNER}{HORIZONTAL * (cols - 2)}{TR_CORNER}")
-        print(f"{VERTICAL}{centered(self.name, width=cols-2)}{VERTICAL}")
+
+        frame = [
+            f"{TL_CORNER}{HORIZONTAL * (cols - 2)}{TR_CORNER}",
+            f"{VERTICAL}{centered(self.name, width=cols-2)}{VERTICAL}",
+            f"{L_CONNECT}{HORIZONTAL * (cols - 2)}{R_CONNECT}"
+        ]
 
         self.progress_bars.sort(key=lambda bar: bar.percentage, reverse=True)
+
         if self.progress_bars:
-            print(f"{VERTICAL}{TL_CORNER}{HORIZONTAL * (cols - 4)}{TR_CORNER}{VERTICAL}")
+            frame.append(f"{VERTICAL}{TL_CORNER}{HORIZONTAL * (cols - 4)}{TR_CORNER}{VERTICAL}")
             for bar in self.progress_bars:
                 if bar.finnished_time == 0 or (time.time() - bar.finnished_time) < 1:
                     bar_lines = bar.get_percentage_bar_display(line_width=cols-4)
-                    print(f"{VERTICAL*2}{bar_lines[0]}{VERTICAL*2}\n{VERTICAL*2}{bar_lines[1]}{VERTICAL*2}")
+                    # print(f"{VERTICAL*2}{bar_lines[0]}{VERTICAL*2}\n{VERTICAL*2}{bar_lines[1]}{VERTICAL*2}")
+                    frame.append(indented(bar_lines[0], width=cols, indent=2, inner_pad=0))
+                    frame.append(indented(bar_lines[1], width=cols, indent=2, inner_pad=0))
                 else:
+                    if bar.finnished_time != 0:
+                        self.log(f"Progress {bar.name} Finnished")
                     self.progress_bars.remove(bar)
-            print(f"{VERTICAL}{BL_CORNER}{HORIZONTAL * (cols - 4)}{BR_CORNER}{VERTICAL}")
-
-
-        
-        print(f"{BL_CORNER}{HORIZONTAL * (cols -2)}{BR_CORNER}")
-        time.sleep(0.1)
+            frame.append(f"{VERTICAL}{BL_CORNER}{HORIZONTAL * (cols - 4)}{BR_CORNER}{VERTICAL}")
 
         
+        frame.append(f"{VERTICAL}{TL_CORNER}{HORIZONTAL * (cols - 4)}{TR_CORNER}{VERTICAL}")
+        for log in self.logs:
+            frame.append(indented(f"[{log['type']}] {log['time']} : {log['message']}", width=cols, indent=2))
 
+        frame.append(f"{VERTICAL}{BL_CORNER}{HORIZONTAL * (cols - 4)}{BR_CORNER}{VERTICAL}")
+    
+        frame.append(f"{L_CONNECT}{HORIZONTAL * (cols - 2)}{R_CONNECT}")
+        frame.append(indented("Q - quit"))
+        frame.append(f"{BL_CORNER}{HORIZONTAL * (cols -2)}{BR_CORNER}")
+
+        output = CURSOR_HOME + "\n".join(line + CLEAR_LINE_END for line in frame) + CLEAR_TO_END
+        sys.stdout.write(output)
+        sys.stdout.flush()
+        
     def terminate(self):
-        ...
+        self._stop_event.set()
+        if threading.current_thread() is not self._thread and self._thread.is_alive():
+            self._thread.join()
+        if not getattr(self, "_restored", False):
+            self._restored = True
+            sys.stdout.write(SHOW_CURSOR + ALT_SCREEN_OFF)
+            sys.stdout.flush()
+            
+        if threading.current_thread() is self._thread:
+            os.kill(os.getpid(), signal.SIGINT)
+
 
     def append_bar(self, progress_bar: progressBar):
         self.progress_bars.append(progress_bar)
 
     def log(self, text: str = ""):
-        self.logs.append({"type":"log", "message":text})
+        self.logs.append({"type":"log", "message":text, "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
 
     def error(self, error: str = "", exception: Exception = RuntimeError):
-        self.logs.append({"type":"error", "message":error, "exception": exception})
+        self.logs.append({"type":"error", "message":error, "exception": exception, "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
 
-console = Terminal()
-console.log("Test")
-
-loadingbar  = progressBar("Going through loop")
-loadingbar2 = progressBar("Going through loop")
-loadingbar3 = progressBar("Going through loop")
-loadingbar4 = progressBar("Going through loop")
-loadingbar5 = progressBar("Going through loop")
-loadingbar6 = progressBar("Going through loop")
-time.sleep(5)
-console.append_bar(loadingbar)
-console.append_bar(loadingbar2)
-console.append_bar(loadingbar3)
-console.append_bar(loadingbar4)
-console.append_bar(loadingbar5)
-console.append_bar(loadingbar6)
-
-for i in range(10000):
-    percentage = ((i + 1) / 1000) * 100
-    loadingbar.update(float(percentage))
-    loadingbar2.update(float(percentage * 10))
-    loadingbar3.update(float(percentage * 3))
-    loadingbar4.update(float(percentage * 12))
-    loadingbar5.update(float(percentage * 0.5))
-    loadingbar6.update(float(percentage * 6))
-    time.sleep(0.01)
