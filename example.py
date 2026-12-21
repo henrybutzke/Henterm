@@ -2,6 +2,7 @@ from henterm import *
 
 console = Terminal()
 console.log("Test")
+console.error("test Error")
 
 loadingbar  = progressBar("Going through loop")
 loadingbar2 = progressBar("Going through loop")

@@ -6,6 +6,10 @@ import sys
 from keyboard_helper import console_mode, read_keys
 import signal
 from datetime import datetime
+import re
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+TOKEN_RE = re.compile(r"(\x1b\[[0-9;]*m|\n|.)")
 
 RESET = "\033[0m"
 
@@ -71,6 +75,10 @@ def clear_console():
     command = "cls" if os.name == "nt" else "clear"
     os.system(command)
 
+def visible_len(text: str):
+    return len(ANSI_RE.sub("", text))
+
+
 
 def centered(text: str = " ", fill=" ", pad=1, width=None):
     cols = width or shutil.get_terminal_size(fallback=(80, 24)).columns
@@ -81,10 +89,50 @@ def centered(text: str = " ", fill=" ", pad=1, width=None):
         inner = f"{spacer}{line}{spacer}" if line and fill_char != " " else line
         return inner.center(cols, fill_char)
 
-def indented(text: str = " ", width=None, indent: int = 1, char: chr = VERTICAL, inner_pad=1):
+def indented(text: str = " ", width=None, indent: int = 1, char: str = VERTICAL, inner_pad: int = 1):
     cols = width or shutil.get_terminal_size(fallback=(80, 24)).columns
-    pad = max(0, cols - len(text) - 2 - 2 * indent)
-    return f"{char * indent}{' ' * inner_pad}{text}{' ' * pad}{' ' * inner_pad}{char * indent}"
+    inner_width = max(1, cols - 2 * indent - 2 * inner_pad)
+
+    wrapped_lines = []
+    current = []
+    active_ansi = []
+    visible_count = 0
+
+    for token in TOKEN_RE.findall(text):
+        if ANSI_RE.fullmatch(token):
+            current.append(token)
+            if token == RESET:
+                active_ansi.clear()
+            else:
+                active_ansi.append(token)
+        elif token == "\n":
+            if active_ansi:
+                current.append(RESET)
+            wrapped_lines.append("".join(current))
+            current = list(active_ansi)
+            visible_count = 0
+        else:
+            if visible_count >= inner_width:
+                if active_ansi:
+                    current.append(RESET)
+                wrapped_lines.append("".join(current))
+                current = list(active_ansi)
+                visible_count = 0
+            current.append(token)
+            visible_count += 1
+
+    if active_ansi:
+        current.append(RESET)
+    wrapped_lines.append("".join(current))
+
+    border = char * indent
+    spacer = " " * inner_pad
+    rows = []
+    for line in wrapped_lines:
+        pad = max(0, inner_width - visible_len(line))
+        rows.append(f"{border}{spacer}{line}{' ' * pad}{spacer}{border}")
+
+    return "\n".join(rows)
 
 
 class progressBar:
@@ -198,7 +246,11 @@ class Terminal:
         
         frame.append(f"{VERTICAL}{TL_CORNER}{HORIZONTAL * (cols - 4)}{TR_CORNER}{VERTICAL}")
         for log in self.logs:
-            frame.append(indented(f"[{log['type']}] {log['time']} : {log['message']}", width=cols, indent=2))
+            if log["type"] == "error":
+                frame.append(indented(f"{RED}[{log['type']}] {log['time']} : {log['message']}{RESET}", width=cols, indent=2))
+            else:
+                frame.append(indented(f"[{log['type']}] {log['time']} : {log['message']}", width=cols, indent=2))
+
 
         frame.append(f"{VERTICAL}{BL_CORNER}{HORIZONTAL * (cols - 4)}{BR_CORNER}{VERTICAL}")
     
