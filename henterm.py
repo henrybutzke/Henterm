@@ -1,3 +1,4 @@
+from __future__ import annotations
 import time
 import os
 import shutil
@@ -7,6 +8,8 @@ from keyboard_helper import console_mode, read_keys
 import signal
 from datetime import datetime
 import re
+import textwrap
+
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 TOKEN_RE = re.compile(r"(\x1b\[[0-9;]*m|\n|.)")
@@ -78,6 +81,8 @@ def clear_console():
 def visible_len(text: str):
     return len(ANSI_RE.sub("", text))
 
+def fix_overlap(text: str, width: int = 80):
+    return textwrap.wrap(text, width=width)
 
 
 def centered(text: str = " ", fill=" ", pad=1, width=None):
@@ -132,7 +137,7 @@ def indented(text: str = " ", width=None, indent: int = 1, char: str = VERTICAL,
         pad = max(0, inner_width - visible_len(line))
         rows.append(f"{border}{spacer}{line}{' ' * pad}{spacer}{border}")
 
-    return "\n".join(rows)
+    return rows
 
 
 class progressBar:
@@ -179,6 +184,123 @@ class progressBar:
         line1 = f"{self.name} {DIM}~ ETA {YELLOW}{self.eta}{RESET}{' ' * (line_width - len(f'{self.name} ~ ETA {self.eta}'))}"
         line2 = f"{DIM}⤷{RESET} {BOLD}{bar_colour}{self.percentage:.2f}%{RESET} [{filled_part}{empty_part}]"
         return [line1, line2]
+    
+class Text:
+    def __init__(self, text: str = "", alignment: str = "left", empty_char: chr = " "):
+        self.text = text
+        self.alignment = alignment
+        self.empty_char = empty_char
+
+    def __str__(self):
+        return self.text
+
+    def show(self, width: int = 80, indent: int = 0, indent_char: chr = VERTICAL, pad: int = 1):
+        if indent > 0:
+            ussable_width = width - (2*indent + 2*pad)
+        else:
+            pad = 0
+            ussable_width = width
+        in_lines = fix_overlap(self.text, max(1, ussable_width))
+        out_lines = []
+
+        if self.alignment == "left":
+            for line in in_lines:
+                out_lines.append(f"{indent_char * indent}{' ' * pad}{line}{self.empty_char * (ussable_width - visible_len(line))}{' ' * pad}{indent_char * indent}")
+        elif self.alignment == "right":
+            for line in in_lines:
+                out_lines.append(f"{indent_char * indent}{' ' * pad}{self.empty_char * (ussable_width - visible_len(line))}{line}{' ' * pad}{indent_char * indent}")
+        elif self.alignment == "center":
+            for line in in_lines:
+                out_lines.append(f"{indent_char * indent}{' ' * pad}{centered(line, self.empty_char, 0, ussable_width)}{' ' * pad}{indent_char * indent}")
+
+        return out_lines
+
+
+
+
+
+
+class Box:
+    def __init__(self, name: Text = Text("Box")):
+        self.name = name
+        self.sub_boxes: list[Box] = []
+        self.header = False
+        self.header_text = Text(" ")
+        self.footer = False
+        self.enabled = True
+        self.footer_text = Text(" ")
+        self.colour = WHITE
+        self.contents = []
+
+    def add_header(self, header_text: Text):
+        if header_text == None:
+            self.header_text = self.name
+        else:
+            self.header_text = header_text
+        self.header = True
+
+    def change_header_text(self, header_text: Text):
+        self.header_text = header_text
+
+    # def enable_header(self):
+    #     self.header = True
+
+    # def disable_header(self):
+    #     self.header = False
+
+    def add_footer(self, footer_text: Text):
+        if footer_text == None:
+            self.footer_text = self.name
+        else:
+            self.footer_text = footer_text
+        self.footer = True
+
+    def change_footer_text(self, footer_text: Text):
+        self.footer_text = footer_text
+
+    # def enable_footer(self):
+    #     self.footer = True
+
+    # def disable_footer(self):
+    #     self.footer = False
+
+    def add_box(self, box: Box):
+        self.sub_boxes.append(box)
+
+    def add_text(self, text: Text):
+        self.contents.append(text)
+
+    def get_lines(self, width: int, height: int):
+        if not self.enabled:
+            return []
+        
+        lines = []
+
+        lines.append(f"{TL_CORNER}{HORIZONTAL * (width - 2)}{TR_CORNER}")
+
+        if self.header:
+            for line in self.header_text.show(width=width, indent=2):
+                lines.append(line)
+
+            lines.append(f"{L_CONNECT}{HORIZONTAL * (width - 2)}{R_CONNECT}")
+
+        for box in self.sub_boxes:
+            for line in box.get_lines(width = width-2,height=height-2):
+                for line in indented(line, width=width,):
+                    lines.append(line)
+            for line in indented():
+                lines.append(line)
+
+        if self.header:
+            lines.append(f"{L_CONNECT}{HORIZONTAL * (width - 2)}{R_CONNECT}")
+            for line in self.header_text.show(width=width, indent=2):
+                lines.append(line)
+
+        lines.append(f"{BL_CORNER}{HORIZONTAL * (cols -2)}{BR_CORNER}")
+
+            
+
+
 
 class Terminal:
     def __init__(self, name: str = "Terminal", fps: int = 24):
@@ -221,11 +343,14 @@ class Terminal:
         cols = size.columns
         lines = size.lines
 
-        frame = [
-            f"{TL_CORNER}{HORIZONTAL * (cols - 2)}{TR_CORNER}",
-            f"{VERTICAL}{centered(self.name, width=cols-2)}{VERTICAL}",
-            f"{L_CONNECT}{HORIZONTAL * (cols - 2)}{R_CONNECT}"
-        ]
+        frame = []
+
+        main_box = Box(Text(self.name))
+        main_box.header = True
+        main_box.header = False
+
+        progressbar_box = Box(Text("progress_bars"))
+        console_box = Box(Text("console"))
 
         self.progress_bars.sort(key=lambda bar: bar.percentage, reverse=True)
 
@@ -235,11 +360,13 @@ class Terminal:
                 if bar.finnished_time == 0 or (time.time() - bar.finnished_time) < 1:
                     bar_lines = bar.get_percentage_bar_display(line_width=cols-4)
                     # print(f"{VERTICAL*2}{bar_lines[0]}{VERTICAL*2}\n{VERTICAL*2}{bar_lines[1]}{VERTICAL*2}")
-                    frame.append(indented(bar_lines[0], width=cols, indent=2, inner_pad=0))
-                    frame.append(indented(bar_lines[1], width=cols, indent=2, inner_pad=0))
+                    for line in indented(bar_lines[0], width=cols, indent=2, inner_pad=0):
+                        frame.append(line)
+                    for line in indented(bar_lines[1], width=cols, indent=2, inner_pad=0):
+                        frame.append(line) 
                 else:
                     if bar.finnished_time != 0:
-                        self.log(f"Progress {bar.name} Finnished")
+                        self.success(f"Progress {bar.name} Finnished")
                     self.progress_bars.remove(bar)
             frame.append(f"{VERTICAL}{BL_CORNER}{HORIZONTAL * (cols - 4)}{BR_CORNER}{VERTICAL}")
 
@@ -247,15 +374,21 @@ class Terminal:
         frame.append(f"{VERTICAL}{TL_CORNER}{HORIZONTAL * (cols - 4)}{TR_CORNER}{VERTICAL}")
         for log in self.logs:
             if log["type"] == "error":
-                frame.append(indented(f"{RED}[{log['type']}] {log['time']} : {log['message']}{RESET}", width=cols, indent=2))
+                for line in indented(f"{RED}[{log['type']}] {log['time']} : {log['message']}{RESET}", width=cols, indent=2):
+                    frame.append(line)
+            elif log["type"] == "success":
+                for line in indented(f"{GREEN}[{log['type']}] {log['time']} : {log['message']}{RESET}", width=cols, indent=2):
+                    frame.append(line)
             else:
-                frame.append(indented(f"[{log['type']}] {log['time']} : {log['message']}", width=cols, indent=2))
+                for line in indented(f"[{log['type']}] {log['time']} : {log['message']}", width=cols, indent=2):
+                    frame.append(line)
 
 
         frame.append(f"{VERTICAL}{BL_CORNER}{HORIZONTAL * (cols - 4)}{BR_CORNER}{VERTICAL}")
     
         frame.append(f"{L_CONNECT}{HORIZONTAL * (cols - 2)}{R_CONNECT}")
-        frame.append(indented("Q - quit"))
+        for line in indented("Q - quit"):
+            frame.append()
         frame.append(f"{BL_CORNER}{HORIZONTAL * (cols -2)}{BR_CORNER}")
 
         output = CURSOR_HOME + "\n".join(line + CLEAR_LINE_END for line in frame) + CLEAR_TO_END
@@ -284,3 +417,5 @@ class Terminal:
     def error(self, error: str = "", exception: Exception = RuntimeError):
         self.logs.append({"type":"error", "message":error, "exception": exception, "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
 
+    def success(self, text: str = ""):
+        self.logs.append({"type":"success", "message":text, "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')})
